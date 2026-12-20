@@ -11,7 +11,18 @@ Bundled in [MordWraith/Gamehelper-Core](https://github.com/MordWraith/Gamehelper
 - Live prices from poe.ninja / poe2scout (Ritual currencies, uniques, charms)
 - Item names from game memory (base + unique via icon art)
 - Pricing diagnostics overlay (Advanced tab)
+- **Defer marking** (tab "Defer marking"): frames the rewards you want to defer, by name or by minimum value (whole stack), with a count above the grid. Highlight only - you defer them yourself; the plugin never clicks. Idea and feature set: [POEFixer/RitualHelper](https://github.com/POEFixer/RitualHelper) (GPL-3.0), reimplemented here.
 - DE/EN settings via GameHelper localization
+
+## Install (plugin updater)
+
+In GameHelper: **Settings > Plugins > Add from GitHub**, enter `MordWraith/RitualHelper`. The updater installs the latest release and keeps it up to date.
+
+## Release (maintainers)
+
+1. Set `<Version>` in `RitualHelper.csproj` (e.g. 1.0.1), build in Release inside a GameHelper checkout (`dotnet build -c Release`).
+2. The build writes `bin/PluginRelease/RitualHelper.zip` and `plugin.json`.
+3. Create a GitHub release tagged `v<Version>` with both files attached.
 
 ## Requirements
 

@@ -245,6 +245,42 @@ namespace RitualHelper
             return price.PriceChaos / chaosPerDivine;
         }
 
+        /// <summary>Every item name the loaded price data knows, with its price in chaos (uniques: median listing).</summary>
+        public static List<(string Name, double PriceChaos, bool Unique)> GetKnownItems()
+        {
+            lock (Gate)
+            {
+                var list = new List<(string, double, bool)>(flatPricesChaos.Count + uniqueListingsByName.Count);
+                foreach (var kv in uniqueListingsByName)
+                {
+                    if (kv.Value == null || kv.Value.Count == 0) continue;
+                    list.Add((kv.Key, GetMedianListingPrice(kv.Value), true));
+                }
+
+                // The flat table also holds ids and icon basenames ("omenofthehunt") next to the real
+                // names. Map those back to the shown name, or drop them, so only real names are listed.
+                var byName = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in flatPricesChaos)
+                {
+                    var name = kv.Key;
+                    if (pathBasenameToItemName.TryGetValue(name, out var shown) && !string.IsNullOrWhiteSpace(shown))
+                    {
+                        name = shown;
+                    }
+                    else if (name.IndexOf(' ') < 0 && name.IndexOf('\'') < 0 && name == name.ToLowerInvariant())
+                    {
+                        continue;
+                    }
+
+                    if (uniqueListingsByName.ContainsKey(name)) continue;
+                    if (!byName.TryGetValue(name, out var old) || old < kv.Value) byName[name] = kv.Value;
+                }
+
+                foreach (var kv in byName) list.Add((kv.Key, kv.Value, false));
+                return list;
+            }
+        }
+
         public static double GetChaosPerDivine()
         {
             lock (Gate)

@@ -4,6 +4,7 @@
 
 namespace RitualHelper
 {
+    using System.Collections.Generic;
     using System.Numerics;
     using GameHelper.Plugin;
 
@@ -61,5 +62,23 @@ namespace RitualHelper
 
         /// <summary>Hide price labels for items below this value in Exalted orbs. Set to 0 to show all prices.</summary>
         public float MinDisplayExalted = 50f;
+
+        /// <summary>Frame the rewards you want to defer (highlight only - nothing is clicked for you).</summary>
+        public bool HighlightDefer = true;
+
+        /// <summary>Item names to frame (case-insensitive, as used for the price lookup).</summary>
+        public List<string> DeferNames = new();
+
+        /// <summary>Also frame every reward worth at least this much (whole stack). 0 = off.</summary>
+        public float DeferMinValue = 0f;
+
+        /// <summary>Unit of <see cref="DeferMinValue"/>: 0 = Exalted, 1 = Divine.</summary>
+        public int DeferMinUnit = 0;
+
+        /// <summary>Colour of the frame around rewards to defer (RGBA, 0-1).</summary>
+        public Vector4 DeferFrameColor = new Vector4(1f, 0.25f, 0.25f, 1f);
+
+        /// <summary>Show "To defer: N" above the reward grid.</summary>
+        public bool ShowDeferCount = true;
     }
 }

@@ -9,6 +9,7 @@ namespace RitualHelper
     using System.IO;
     using System.Numerics;
     using System.Reflection;
+    using System.Linq;
     using System.Text.RegularExpressions;
     using GameHelper;
     using GameHelper.Plugin;
@@ -31,6 +32,10 @@ namespace RitualHelper
         // Item entity pointer on a reward tile (same value as LootValue).
         private const int UiElementItemAddressOffset = 0x4E0;
 
+        // Ritual reward window below the game UI root (changes with game patches).
+        private const int RitualWindowRootIndex = 80;
+        private const int RitualWindowChildIndex = 13;
+
         // Signature strings that only render while the ritual tribute shop is open.
         private static readonly string[] RitualSignatureTexts = { "Rituals Remaining", "tribute to the king" };
 
@@ -44,6 +49,19 @@ namespace RitualHelper
         private bool iconsReloadPending;
         private int? pendingSoundPlayback;
         private readonly List<PriceLabelDraw> cachedPriceLabels = new();
+        private readonly List<DeferFrame> cachedDeferFrames = new();
+        private readonly List<string> windowItemNames = new();
+        private Vector2 deferGridMin;
+        private bool deferGridValid;
+        private string deferInput = string.Empty;
+        private string deferSearch = string.Empty;
+        private readonly List<KnownItem> knownItems = new();
+        private (DateTime Fetch, int Count) knownItemsStamp;
+
+        private static readonly string[] DeferCategories =
+        {
+            "Currency", "Omens", "Essences", "Runes", "Gems", "Fragments", "Uniques",
+        };
         private readonly Dictionary<string, double> sessionStablePriceChaos = new(StringComparer.OrdinalIgnoreCase);
         private object? uiParentsObj;
         private DateTime nextPriceRecomputeUtc = DateTime.MinValue;
@@ -112,6 +130,12 @@ namespace RitualHelper
                     ImGui.TextWrapped(
                         this.PluginText.T("settings.naming_help", "All items (currency and uniques) are named automatically from game memory. " +
                         "Prices come from poe2scout + poe.ninja; items missing there show no label (trade tools may differ)."));
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem(this.PluginText.Title("tab.defer", "Defer marking", "RitualHelperDeferTab")))
+                {
+                    this.DrawDeferSettings();
                     ImGui.EndTabItem();
                 }
 
@@ -267,7 +291,7 @@ namespace RitualHelper
         {
             try
             {
-            if (!this.Settings.ShowOverlay && !this.Settings.DebugMode) return;
+            if (!this.Settings.ShowOverlay && !this.Settings.HighlightDefer && !this.Settings.DebugMode) return;
             if (Core.States.GameCurrentState != GameStateTypes.InGameState) return;
 
             PoeNinjaPriceFetcher.Configure(this.Settings.PriceSource, this.Settings.League ?? string.Empty, this.Settings.RefreshIntervalMin);
@@ -312,17 +336,17 @@ namespace RitualHelper
                     return;
                 }
 
-                // FAST PATH: fixed index chain root.children[76].children[13] = ritual window.
-                // Cheap but brittle to UI patches; if the chain is structurally broken we fall back
-                // to the signature BFS (TryScanRitualWindowThrottled) below.
+                // FAST PATH: fixed index chain root.children[80].children[13] = ritual window
+                // (PoE2 1.0.0c, same path as LootValue). Cheap but brittle to UI patches; if the chain
+                // is structurally broken we fall back to the signature BFS (TryScanRitualWindowThrottled).
                 var ritualWindowAddr = IntPtr.Zero;
                 var fastChainValid = false;
-                if (mainChildren.Length > 76 &&
-                    this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { mainChildren[76] }) is UiElementBaseOffset child76Offset &&
-                    this.readStdVectorMethod.Invoke(this.handleObj, new object[] { child76Offset.ChildrensPtr }) is IntPtr[] child76Children &&
-                    child76Children.Length > 13)
+                if (mainChildren.Length > RitualWindowRootIndex &&
+                    this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { mainChildren[RitualWindowRootIndex] }) is UiElementBaseOffset windowParentOffset &&
+                    this.readStdVectorMethod.Invoke(this.handleObj, new object[] { windowParentOffset.ChildrensPtr }) is IntPtr[] windowParentChildren &&
+                    windowParentChildren.Length > RitualWindowChildIndex)
                 {
-                    ritualWindowAddr = child76Children[13];
+                    ritualWindowAddr = windowParentChildren[RitualWindowChildIndex];
                     fastChainValid = true;
                 }
 
@@ -351,12 +375,15 @@ namespace RitualHelper
                     this.alertedItemsThisSession.Clear();
                     this.sessionStablePriceChaos.Clear();
                     this.cachedPriceLabels.Clear();
+                    this.cachedDeferFrames.Clear();
+                    this.windowItemNames.Clear();
+                    this.deferGridValid = false;
                     this.nextPriceRecomputeUtc = DateTime.MinValue;
                 }
 
                 this.wasRitualWindowOpen = ritualWindowOpen;
 
-                if (haveWindow && ritualWindowOpen && this.Settings.ShowOverlay)
+                if (haveWindow && ritualWindowOpen && (this.Settings.ShowOverlay || this.Settings.HighlightDefer))
                     this.DrawRitualPrices(ritualWindowOffset);
             }
             catch { }
@@ -381,9 +408,11 @@ namespace RitualHelper
 
             var now = DateTime.UtcNow;
             var recomputeIntervalMs = Core.IsSettingsMenuOpen ? 200 : 120;
-            if (now < this.nextPriceRecomputeUtc && this.cachedPriceLabels.Count > 0)
+            if (now < this.nextPriceRecomputeUtc &&
+                (this.cachedPriceLabels.Count > 0 || this.cachedDeferFrames.Count > 0 || this.windowItemNames.Count > 0))
             {
-                this.DrawPriceLabels(fgDraw, font, shadowColor, this.cachedPriceLabels);
+                this.DrawDeferFrames(fgDraw, font, shadowColor);
+                if (this.Settings.ShowOverlay) this.DrawPriceLabels(fgDraw, font, shadowColor, this.cachedPriceLabels);
                 return;
             }
 
@@ -397,6 +426,9 @@ namespace RitualHelper
 
             var priceLabels = this.cachedPriceLabels;
             priceLabels.Clear();
+            this.cachedDeferFrames.Clear();
+            this.windowItemNames.Clear();
+            this.deferGridValid = false;
 
             this.uiParentsObj ??= PluginUiElementReflection.CreateParents();
             var parentsObj = this.uiParentsObj;
@@ -424,6 +456,7 @@ namespace RitualHelper
                 var baseItemName = string.Empty;
                 var artBasename = string.Empty;
                 var itemRarity = Rarity.Normal;
+                var stackCount = 1;
                 List<string>? memoryMods = null;
 
                 if (ptr != IntPtr.Zero)
@@ -442,6 +475,11 @@ namespace RitualHelper
                         if (itemInstance.TryGetComponent<Mods>(out var rarityMods))
                         {
                             itemRarity = rarityMods.Rarity;
+                        }
+
+                        if (itemInstance.TryGetComponent<Stack>(out var stackComponent) && stackComponent.Count > 1)
+                        {
+                            stackCount = stackComponent.Count;
                         }
 
                         // Prefer the item's rendered base-type name, read straight from the Base
@@ -505,6 +543,20 @@ namespace RitualHelper
                 itemName = this.ResolveItemDisplayName(itemName, internalNameOnly);
                 var priceInfo = PoeNinjaPriceFetcher.GetPrice(itemName, mods, internalNameOnly, fullItemPath, scoutText);
 
+                // Defer marking: only frames the reward on screen. The player defers it by hand.
+                double? stableChaos = null;
+                if (!string.IsNullOrEmpty(internalNameOnly))
+                {
+                    if (!this.windowItemNames.Contains(itemName, StringComparer.OrdinalIgnoreCase))
+                        this.windowItemNames.Add(itemName);
+                    this.deferGridMin = this.deferGridValid ? Vector2.Min(this.deferGridMin, screenPos) : screenPos;
+                    this.deferGridValid = true;
+                    if (priceInfo != null)
+                        stableChaos = this.StabilizeSessionPrice(internalNameOnly, priceInfo.PriceChaos);
+                    if (this.Settings.HighlightDefer && this.ShouldMarkForDefer(itemName, (stableChaos ?? 0.0) * stackCount))
+                        this.cachedDeferFrames.Add(new DeferFrame { Min = screenPos, Max = screenPos + size });
+                }
+
                 var diagFontSize = ImGui.GetFontSize() * this.Settings.PriceFontScale * 0.8f;
                 if (priceInfo == null)
                 {
@@ -525,7 +577,8 @@ namespace RitualHelper
                     continue;
                 }
 
-                var priceChaos = this.StabilizeSessionPrice(internalNameOnly, priceInfo.PriceChaos);
+                // The label shows the price of the whole stack.
+                var priceChaos = (stableChaos ?? this.StabilizeSessionPrice(internalNameOnly, priceInfo.PriceChaos)) * stackCount;
 
                 if (this.Settings.MinDisplayExalted > 0f)
                 {
@@ -586,7 +639,249 @@ namespace RitualHelper
                 });
             }
 
-            this.DrawPriceLabels(fgDraw, font, shadowColor, priceLabels);
+            this.DrawDeferFrames(fgDraw, font, shadowColor);
+            if (this.Settings.ShowOverlay) this.DrawPriceLabels(fgDraw, font, shadowColor, priceLabels);
+        }
+
+        private bool ShouldMarkForDefer(string itemName, double totalChaos)
+        {
+            var wanted = itemName.Trim();
+            var names = this.Settings.DeferNames;
+            if (names != null)
+            {
+                foreach (var name in names)
+                {
+                    if (string.Equals(name?.Trim(), wanted, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+
+            if (this.Settings.DeferMinValue > 0f && totalChaos > 0)
+            {
+                double value;
+                if (this.Settings.DeferMinUnit == 1)
+                {
+                    value = totalChaos / Math.Max(PoeNinjaPriceFetcher.GetChaosPerDivine(), 1.0);
+                }
+                else
+                {
+                    var (exalted, _) = PoeNinjaPriceFetcher.GetDisplayPrice(new PoeNinjaPrice { PriceChaos = totalChaos }, 1);
+                    value = exalted;
+                }
+
+                return value >= this.Settings.DeferMinValue;
+            }
+
+            return false;
+        }
+
+        private void DrawDeferFrames(ImDrawListPtr fgDraw, ImFontPtr font, uint shadowColor)
+        {
+            if (!this.Settings.HighlightDefer) return;
+
+            var color = ImGui.ColorConvertFloat4ToU32(this.Settings.DeferFrameColor);
+            foreach (var frame in this.cachedDeferFrames)
+            {
+                fgDraw.AddRect(frame.Min, frame.Max, color, 0f, ImDrawFlags.None, 3f);
+            }
+
+            if (this.Settings.ShowDeferCount && this.deferGridValid)
+            {
+                var noRules = (this.Settings.DeferNames == null || this.Settings.DeferNames.Count == 0) && this.Settings.DeferMinValue <= 0f;
+                var text = noRules
+                    ? this.PluginText.T("defer.no_rules", "Defer marking: no rules set (Settings > RitualHelper > Defer marking)")
+                    : this.PluginText.F("defer.count", "To defer: {0}", this.cachedDeferFrames.Count);
+                var size = ImGui.GetFontSize() * 1.1f;
+                var pos = new Vector2(this.deferGridMin.X, this.deferGridMin.Y - size - 6f);
+                fgDraw.AddText(font, size, pos + new Vector2(1f, 1f), shadowColor, text);
+                fgDraw.AddText(font, size, pos, color, text);
+            }
+        }
+
+        private void DrawDeferSettings()
+        {
+            ImGui.Checkbox(this.PluginText.Label("settings.defer_enable", "Frame rewards to defer", "RitualHelperDeferEnable"), ref this.Settings.HighlightDefer);
+            ImGui.TextWrapped(this.PluginText.T("settings.defer_help",
+                "Frames the rewards you want to defer in the Favours window. You defer them yourself - this plugin only highlights and never clicks."));
+            ImGui.ColorEdit4(this.PluginText.Label("settings.defer_color", "Frame colour", "RitualHelperDeferColor"), ref this.Settings.DeferFrameColor);
+            ImGui.Checkbox(this.PluginText.Label("settings.defer_count", "Show count above the rewards", "RitualHelperDeferCount"), ref this.Settings.ShowDeferCount);
+
+            ImGui.Separator();
+            ImGui.Text(this.PluginText.T("section.defer_value", "Defer by value"));
+            ImGui.SetNextItemWidth(120f);
+            ImGui.InputFloat(this.PluginText.Label("settings.defer_min_value", "Minimum value", "RitualHelperDeferMinValue"), ref this.Settings.DeferMinValue, 1f, 10f, "%.1f");
+            if (this.Settings.DeferMinValue < 0f) this.Settings.DeferMinValue = 0f;
+            ImGui.SameLine();
+            if (ImGui.RadioButton(this.PluginText.Label("currency.exalted_short", "Exalted", "RitualHelperDeferUnitEx"), this.Settings.DeferMinUnit == 0))
+                this.Settings.DeferMinUnit = 0;
+            ImGui.SameLine();
+            if (ImGui.RadioButton(this.PluginText.Label("currency.divine_short", "Divine", "RitualHelperDeferUnitDiv"), this.Settings.DeferMinUnit == 1))
+                this.Settings.DeferMinUnit = 1;
+            ImGui.TextWrapped(this.PluginText.T("settings.defer_value_help", "Rewards worth at least this much (whole stack) are framed too. 0 turns the rule off."));
+
+            ImGui.Separator();
+            ImGui.Text(this.PluginText.T("section.defer_items", "Items to defer"));
+            ImGui.SetNextItemWidth(260f);
+            ImGui.InputText("##RitualHelperDeferInput", ref this.deferInput, 128);
+            ImGui.SameLine();
+            if (ImGui.Button(this.PluginText.Label("button.defer_add", "Add", "RitualHelperDeferAdd")))
+            {
+                this.AddDeferName(this.deferInput);
+                this.deferInput = string.Empty;
+            }
+
+            var names = this.Settings.DeferNames ??= new List<string>();
+            if (names.Count > 0)
+            {
+                ImGui.TextDisabled(this.PluginText.F("defer.ticked", "Ticked ({0})", names.Count));
+                ImGui.SameLine();
+                if (ImGui.SmallButton(this.PluginText.Label("button.defer_clear", "Remove all", "RitualHelperDeferClear")))
+                {
+                    names.Clear();
+                }
+            }
+
+            for (var i = 0; i < names.Count; i++)
+            {
+                if (ImGui.SmallButton("x##RitualHelperDeferDel" + i))
+                {
+                    names.RemoveAt(i);
+                    break;
+                }
+
+                ImGui.SameLine();
+                ImGui.TextUnformatted(names[i]);
+            }
+
+            ImGui.Separator();
+            this.DrawDeferCatalog(names);
+
+            ImGui.Separator();
+            ImGui.Text(this.PluginText.T("section.defer_window", "In the open Favours window"));
+            if (this.windowItemNames.Count == 0)
+            {
+                ImGui.TextDisabled(this.PluginText.T("defer.window_empty", "Open a ritual's Favours window to list its rewards here."));
+            }
+            else
+            {
+                for (var i = 0; i < this.windowItemNames.Count; i++)
+                {
+                    var name = this.windowItemNames[i];
+                    var already = names.Exists(n => string.Equals(n?.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (already)
+                    {
+                        ImGui.TextDisabled("  " + name);
+                        continue;
+                    }
+
+                    if (ImGui.SmallButton("+##RitualHelperDeferWin" + i))
+                    {
+                        this.AddDeferName(name);
+                        break;
+                    }
+
+                    ImGui.SameLine();
+                    ImGui.TextUnformatted(name);
+                }
+            }
+        }
+
+        private static string CategorizeItem(string name, bool unique)
+        {
+            if (unique) return "Uniques";
+            var n = name;
+            bool Has(string s) => n.Contains(s, StringComparison.OrdinalIgnoreCase);
+            if (Has("Omen")) return "Omens";
+            if (Has("Essence")) return "Essences";
+            if (Has("Rune") || Has("Soul Core")) return "Runes";
+            if (Has("Uncut") || Has("Gem") || Has("Lineage")) return "Gems";
+            if (Has("Splinter") || Has("Fragment") || Has("Key") || Has("Breachstone") || Has("Tablet") || Has("Ticket")) return "Fragments";
+            return "Currency";
+        }
+
+        private void RefreshKnownItems()
+        {
+            var stamp = (PoeNinjaPriceFetcher.LastFetchUtc, PoeNinjaPriceFetcher.LoadedItemCount);
+            if (stamp == this.knownItemsStamp && this.knownItems.Count > 0) return;
+            this.knownItemsStamp = stamp;
+            this.knownItems.Clear();
+            foreach (var (name, chaos, unique) in PoeNinjaPriceFetcher.GetKnownItems())
+            {
+                if (string.IsNullOrWhiteSpace(name) || PoeNinjaPriceFetcher.IsGenericLookupName(name)) continue;
+                this.knownItems.Add(new KnownItem { Name = name, Chaos = chaos, Category = CategorizeItem(name, unique) });
+            }
+
+            this.knownItems.Sort((a, b) => b.Chaos.CompareTo(a.Chaos));
+        }
+
+        private void DrawDeferCatalog(List<string> names)
+        {
+            ImGui.Text(this.PluginText.T("section.defer_catalog", "Item list (from the price data)"));
+            this.RefreshKnownItems();
+            if (this.knownItems.Count == 0)
+            {
+                ImGui.TextDisabled(this.PluginText.T("defer.catalog_empty", "No price data loaded yet (see the Data Source tab)."));
+                return;
+            }
+
+            ImGui.SetNextItemWidth(260f);
+            ImGui.InputText(this.PluginText.Label("settings.defer_search", "Search", "RitualHelperDeferSearch"), ref this.deferSearch, 64);
+            var filter = this.deferSearch.Trim();
+            var ticked = new HashSet<string>(names.Select(n => n?.Trim() ?? string.Empty), StringComparer.OrdinalIgnoreCase);
+            const int maxShown = 300;
+
+            foreach (var category in DeferCategories)
+            {
+                var matches = this.knownItems
+                    .Where(k => k.Category == category && (filter.Length == 0 || k.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (matches.Count == 0) continue;
+
+                var title = this.PluginText.T("cat." + category.ToLowerInvariant(), category);
+                if (filter.Length > 0) ImGui.SetNextItemOpen(true, ImGuiCond.Always);
+                if (!ImGui.CollapsingHeader($"{title} ({matches.Count})##RitualHelperCat{category}")) continue;
+
+                var shown = matches.Count > maxShown ? matches.GetRange(0, maxShown) : matches;
+                if (ImGui.SmallButton(this.PluginText.Label("button.defer_tick_all", "Tick all shown", "RitualHelperTickAll" + category)))
+                {
+                    foreach (var item in shown) this.AddDeferName(item.Name);
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton(this.PluginText.Label("button.defer_untick_all", "Untick all shown", "RitualHelperUntickAll" + category)))
+                {
+                    var remove = new HashSet<string>(shown.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+                    names.RemoveAll(n => remove.Contains(n?.Trim() ?? string.Empty));
+                }
+
+                if (matches.Count > maxShown)
+                {
+                    ImGui.TextDisabled(this.PluginText.F("defer.catalog_cap", "Showing the {0} most valuable - use the search for the rest.", maxShown));
+                }
+
+                for (var i = 0; i < shown.Count; i++)
+                {
+                    var item = shown[i];
+                    var (value, unit) = PoeNinjaPriceFetcher.GetDisplayPrice(new PoeNinjaPrice { PriceChaos = item.Chaos }, this.Settings.DisplayCurrency);
+                    var valueText = unit == "divine"
+                        ? value.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)
+                        : value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+                    var on = ticked.Contains(item.Name);
+                    if (ImGui.Checkbox($"{item.Name}  ({valueText} {unit})##RitualHelperItem{category}{i}", ref on))
+                    {
+                        if (on) this.AddDeferName(item.Name);
+                        else names.RemoveAll(n => string.Equals(n?.Trim(), item.Name, StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+            }
+        }
+
+        private void AddDeferName(string? name)
+        {
+            var trimmed = name?.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return;
+            var names = this.Settings.DeferNames ??= new List<string>();
+            if (!names.Exists(n => string.Equals(n?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+                names.Add(trimmed);
         }
 
         private void DrawPriceLabels(ImDrawListPtr fgDraw, ImFontPtr font, uint shadowColor, List<PriceLabelDraw> priceLabels)
@@ -1118,6 +1413,19 @@ namespace RitualHelper
             }
 
             return result.ToString();
+        }
+
+        private sealed class KnownItem
+        {
+            public string Name = string.Empty;
+            public double Chaos;
+            public string Category = string.Empty;
+        }
+
+        private struct DeferFrame
+        {
+            public Vector2 Min;
+            public Vector2 Max;
         }
 
         private struct PriceLabelDraw

@@ -1,9 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
+    <Version>1.0.0</Version>
+    <!-- GameHelper plugin updater: a GitHub release tag vX.Y.Z (= Version) with plugin.json + RitualHelper.zip. -->
+    <PluginRepository>https://github.com/MordWraith/RitualHelper</PluginRepository>
+    <PluginGameHelperMin>3.0.9</PluginGameHelperMin>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -16,9 +17,6 @@
     <None Update="item_names.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Update="config\settings.txt">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
   </ItemGroup>
 
   <ItemGroup>
@@ -27,15 +25,5 @@
       <CopyLocalSatelliteAssemblies>false</CopyLocalSatelliteAssemblies>
     </ProjectReference>
   </ItemGroup>
-
-  <Target Name="CopyFiles" AfterTargets="Build">
-    <ItemGroup>
-      <_RitualDeployFiles Include="$(OutDir)$(TargetName)$(TargetExt)" />
-      <_RitualDeployFiles Include="$(OutDir)item_names.json" Condition="Exists('$(OutDir)item_names.json')" />
-    </ItemGroup>
-    <Copy SourceFiles="@(_RitualDeployFiles)"
-          DestinationFolder="..\..\GameHelper\$(OutDir)Plugins\$(ProjectName)"
-          SkipUnchangedFiles="true" />
-  </Target>
 
 </Project>
