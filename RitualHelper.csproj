@@ -1,10 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <!-- GameHelper plugin updater: a GitHub release tag vX.Y.Z (= Version) with plugin.json + RitualHelper.zip. -->
     <PluginRepository>https://github.com/MordWraith/RitualHelper</PluginRepository>
-    <PluginGameHelperMin>3.0.9</PluginGameHelperMin>
+    <PluginGameHelperMin>3.1.0</PluginGameHelperMin>
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>

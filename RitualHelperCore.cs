@@ -541,7 +541,21 @@ namespace RitualHelper
 
                 var mods = memoryMods;
                 itemName = this.ResolveItemDisplayName(itemName, internalNameOnly);
-                var priceInfo = PoeNinjaPriceFetcher.GetPrice(itemName, mods, internalNameOnly, fullItemPath, scoutText);
+                // Runemastered and Runeforged uniques look like the normal ones (same name, same art) but have
+                // their own price, often many times higher. Only the base name tells them apart.
+                var plainName = itemName;
+                PoeNinjaPrice? priceInfo = null;
+                var variant = itemRarity == Rarity.Unique ? RunicVariant(baseItemName) : string.Empty;
+                if (variant.Length > 0 && PoeNinjaPriceFetcher.HasPriceDataForName($"{itemName} {variant}"))
+                {
+                    itemName = $"{itemName} {variant}";
+                    priceInfo = PoeNinjaPriceFetcher.GetPrice(itemName);
+                }
+
+                priceInfo ??= PoeNinjaPriceFetcher.GetPrice(itemName, mods, internalNameOnly, fullItemPath, scoutText);
+
+                // Different uniques can sit on one base: remember prices and alerts per base and name.
+                var priceKey = string.IsNullOrEmpty(internalNameOnly) ? string.Empty : $"{internalNameOnly}|{itemName}";
 
                 // Defer marking: only frames the reward on screen. The player defers it by hand.
                 double? stableChaos = null;
@@ -552,8 +566,9 @@ namespace RitualHelper
                     this.deferGridMin = this.deferGridValid ? Vector2.Min(this.deferGridMin, screenPos) : screenPos;
                     this.deferGridValid = true;
                     if (priceInfo != null)
-                        stableChaos = this.StabilizeSessionPrice(internalNameOnly, priceInfo.PriceChaos);
-                    if (this.Settings.HighlightDefer && this.ShouldMarkForDefer(itemName, (stableChaos ?? 0.0) * stackCount))
+                        stableChaos = this.StabilizeSessionPrice(priceKey, priceInfo.PriceChaos);
+                    if (this.Settings.HighlightDefer && (this.ShouldMarkForDefer(itemName, (stableChaos ?? 0.0) * stackCount) ||
+                            this.ShouldMarkForDefer(plainName, (stableChaos ?? 0.0) * stackCount)))
                         this.cachedDeferFrames.Add(new DeferFrame { Min = screenPos, Max = screenPos + size });
                 }
 
@@ -578,7 +593,7 @@ namespace RitualHelper
                 }
 
                 // The label shows the price of the whole stack.
-                var priceChaos = (stableChaos ?? this.StabilizeSessionPrice(internalNameOnly, priceInfo.PriceChaos)) * stackCount;
+                var priceChaos = (stableChaos ?? this.StabilizeSessionPrice(priceKey, priceInfo.PriceChaos)) * stackCount;
 
                 if (this.Settings.MinDisplayExalted > 0f)
                 {
@@ -594,7 +609,7 @@ namespace RitualHelper
                 var divineValue = priceChaos / Math.Max(PoeNinjaPriceFetcher.GetChaosPerDivine(), 1.0);
                 if (this.Settings.PlayValueAlert && divineValue >= this.Settings.AlertMinDivine)
                 {
-                    var alertKey = string.IsNullOrEmpty(internalNameOnly) ? itemName : internalNameOnly;
+                    var alertKey = priceKey.Length == 0 ? itemName : priceKey;
                     if (this.alertedItemsThisSession.Add(alertKey))
                         this.pendingSoundPlayback = this.Settings.AlertSound;
                 }
@@ -1105,19 +1120,19 @@ namespace RitualHelper
 
         // Keep the highest price seen this session for a given item so the label doesn't flicker
         // downward as the source data is re-fetched. Cleared when the ritual window closes.
-        private double StabilizeSessionPrice(string internalNameOnly, double priceChaos)
+        private double StabilizeSessionPrice(string priceKey, double priceChaos)
         {
-            if (string.IsNullOrWhiteSpace(internalNameOnly) || priceChaos <= 0)
+            if (string.IsNullOrWhiteSpace(priceKey) || priceChaos <= 0)
             {
                 return priceChaos;
             }
 
-            if (this.sessionStablePriceChaos.TryGetValue(internalNameOnly, out var stable) && priceChaos < stable)
+            if (this.sessionStablePriceChaos.TryGetValue(priceKey, out var stable) && priceChaos < stable)
             {
                 return stable;
             }
 
-            this.sessionStablePriceChaos[internalNameOnly] = priceChaos;
+            this.sessionStablePriceChaos[priceKey] = priceChaos;
             return priceChaos;
         }
 
@@ -1143,6 +1158,11 @@ namespace RitualHelper
             else
                 yield return "The" + artBasename;
         }
+
+        private static string RunicVariant(string baseName) =>
+            baseName.Contains("Runemastered", StringComparison.OrdinalIgnoreCase) ? "Runemastered"
+            : baseName.Contains("Runeforged", StringComparison.OrdinalIgnoreCase) ? "Runeforged"
+            : string.Empty;
 
         private string InferBaseTypeFromMetadataPath(string metadataPath)
         {
